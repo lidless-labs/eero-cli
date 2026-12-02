@@ -1,168 +1,82 @@
-<p align="center">
-  <img src="docs/assets/eero-cli-social-preview.jpg" alt="eero-cli social preview" width="900">
-</p>
-
-<p align="center">
-  <a href="https://lidless.dev"><img src="docs/assets/marks/eero-cli-circle.png" width="48" alt="Lidless Labs"></a>
-</p>
-<h1 align="center">eero-cli</h1>
-
-<p align="center"><strong>Tiny terminal CLI for managing devices on an eero mesh network from a real shell.</strong></p>
-
-<p align="center">
-  <a href="https://lidless.dev/eero-cli"><strong>Website</strong></a>
-</p>
-
-<p align="center">
-  <img src="https://shieldcn.dev/badge/python-3.12+-3776AB.svg?logo=python&logoColor=white" alt="Python 3.12+">
-  <img src="https://shieldcn.dev/badge/eero--cli-0.1.0-blue.svg" alt="eero-cli 0.1.0">
-  <img src="https://shieldcn.dev/badge/license-MIT-green.svg" alt="license MIT">
-</p>
+# eero-cli
 
 ## What it does
 
-Wraps [`eero-api`](https://github.com/fulviofreitas/eero-api) (the most actively maintained reverse-engineered Python client as of May 2026) and adds:
-
-- A two-step, **non-interactive** SMS auth flow that survives across separate shell invocations
-- Filtered device listing (regex + MAC prefix + online/offline)
-- Single and bulk device blocking, plus device rename
-- Profile management: create profiles, assign devices, set bedtime schedules, block apps
-- `--json` output on the read commands for scripting, and a read-only `status` check
-- An honest writeup, in this README, of what eero's API will and won't let you do, so you do not spend half a day chasing unsupported calls
+`eero-cli` lists devices and profiles on eero networks and lets you change device nicknames, blocking, and profile settings from a terminal. It connects to the eero cloud through the unofficial `eero-api` Python client.
 
 ## Install
 
-```bash
-pipx install git+https://github.com/lidless-labs/eero-cli
-# or, from a clone:
-pipx install .
+The published [PyPI release](https://pypi.org/project/eero-cli/0.1.1/) is `0.1.1`. It provides `eero auth`, device listing, and device blocking. It also includes experimental device deletion commands.
+
+```sh
+pipx install eero-cli==0.1.1
 ```
 
-Requires Python 3.12+ (inherited from `eero-api`).
+The command reference below follows the current source on `master`. Install from that branch for `status`, JSON output, device search and rename, and profile management.
 
-This CLI supports the `eero-api` 4.x and 5.x client interfaces. The dependency
-range excludes 6.x and newer until those interfaces have been migrated and tested.
-
-## Quickstart
-
-```bash
-eero auth +15551234567
-eero auth --code 123456
-eero devices
-eero devices --offline
-eero block-cleanup '^bc24'
+```sh
+pipx install 'git+https://github.com/lidless-labs/eero-cli.git@master'
 ```
 
-## First-time auth
+Both installs require Python 3.12 or later. The [source package](pyproject.toml) uses `eero-api>=4.1.0,<6`.
 
-The eero API uses a two-step SMS/email login. Both halves are non-interactive so they work in any wrapper that can't drive `input()`:
+## Authenticate
 
-```bash
-# Step 1: trigger the SMS / email
-eero auth +15551234567        # phone
-# or
-eero auth you@example.com     # email
-# Step 2 (after the code arrives, within 30 minutes):
-eero auth --code 123456
+Run `eero auth` to enter the phone number or email address for your eero account at the prompt. For a non-interactive first step, pass the identifier as an argument. Eero sends a verification code by SMS or email. Use the received code in place of `CODE` within 30 minutes.
+
+```sh
+eero auth user@example.com
+eero auth --code CODE
 ```
 
-Session token is written to `~/.config/eero/session.json` (mode 0600). Re-run `eero auth` any time to start over.
+The first invocation saves a pending session with a 30-minute local expiry so a second invocation can load it. After verification, the client saves the authenticated session and the CLI lists the networks visible to the account. Start again with `eero auth` when you need to sign in again.
 
-### Why two steps
-
-The underlying `eero-api` library auto-clears any persisted session whose `session_expiry` is None when it loads, but `login()` legitimately leaves expiry None until `verify()` runs. Single-process auth works fine; cross-process auth would lose the partial state on read. `eero-cli` works around this by stamping a 30-minute placeholder expiry between the two calls.
+Credentials are stored in a local JSON file at `~/.config/eero/session.json` by default. The CLI uses file storage with keyring disabled and attempts to set the session file mode to `0600` after each successful auth step. Put `--session-path PATH` before the subcommand to use a different file. Use the same path for both auth steps and later commands. The CLI defines no configuration environment variables.
 
 ## Commands
 
-```bash
-eero status                       # auth state, account, visible networks (read-only)
-eero status --json                # same, machine-readable
+Run `eero --help` for the command list and `eero COMMAND --help` for a command's options. See the [CLI source](src/eero_cli/cli.py) for matching and output details.
 
-eero devices                      # list everything
-eero devices --filter '^iphone'   # regex over nickname/hostname
-eero devices --mac 'BC:24:11'     # MAC prefix
-eero devices --offline            # only stale entries
-eero devices --online             # only currently connected
-eero devices --json               # JSON array instead of a table
+### Read network data
 
-eero rename <mac-or-id> 'Office AP'  # set a device nickname
+| Command | Output and options |
+| --- | --- |
+| `status` | Shows local sign-in state and checks a signed-in session with fresh account and network reads. Use `--json` for an object with the session path, account, networks, and authentication state. |
+| `devices` | Lists devices in a table or as a JSON array with `--json`. Use `--filter REGEX` or `--search TERMS` to match device fields, `--mac PREFIX` to match a MAC prefix, and `--online` or `--offline` to select by connection state. Regex matching is case-insensitive and plain-text search requires every term. |
+| `profiles` | Lists profiles in a table or as a JSON array with `--json`. Use `--search TERMS` to match profile names or IDs and `--devices` to include assigned devices. |
 
-eero block <mac-or-id>            # block a device (works on online devices)
-eero block <mac-or-id> --unblock  # reverse it
-eero block-cleanup '^bc24'        # bulk-block matching offline devices
-eero block-cleanup '^bc24' -y     # skip confirmation prompt
+`status` exits `0` after successful validation, `1` when signed out or authentication fails, and `3` when a client or API error prevents validation. In JSON output, authentication failure sets `authenticated` to `false`. A remote validation error sets it to `null`. Both remote error cases include an `error` object with a type and message.
 
-eero profiles --devices           # list profiles and assigned devices
-eero profile-create 'Johnny TV' # create a dedicated profile
-eero profile-assign 'Johnny TV' 'Samsung' -y
-eero profile-schedule 'Johnny TV' --start 21:00 --end 08:00 --days all -y
-eero profile-schedule-clear 'Johnny TV' -y
-eero profile-block-apps Johnny youtube --append -y
-```
+### Change network settings
 
-`block-cleanup` defaults to offline-only and skips already-blocked devices. Pass `--include-online` to widen the net.
+| Command | Effect |
+| --- | --- |
+| `rename DEVICE NICKNAME` | Changes a device nickname. |
+| `block DEVICE [--unblock]` | Blocks one device or reverses a block. |
+| `block-cleanup REGEX [--include-online] [--unblock]` | Matches nicknames or hostnames. Selects offline devices by default. With `--unblock`, selects already blocked devices. |
+| `profile-create NAME` | Creates a profile. |
+| `profile-assign PROFILE DEVICE [DEVICE ...] [--remove]` | Adds matching devices to a profile or removes them with `--remove`. |
+| `profile-schedule PROFILE --start HH:MM --end HH:MM [--days DAYS]` | Replaces the profile's whole schedule with one bedtime block. Use 24-hour times. Days default to `all` and also accept `weekdays`, `weekends`, or comma-separated day names. |
+| `profile-schedule-clear PROFILE` | Clears the profile schedule. |
+| `profile-block-apps PROFILE APP [APP ...] [--append]` | Replaces the profile's blocked app list. Use `--append` to merge with the current list. |
 
-`status` validates a locally signed-in session with fresh account and network reads.
-It exits 0 on success (including accounts with no networks), 1 when signed out or
-authentication fails, and 3 when an API/client error prevents remote validation.
-In JSON mode, failures remain JSON. Remote failures add an `error` object with
-`type` and `message`: `authentication_failed` sets `authenticated` to `false`,
-while `remote_validation_failed` sets it to `null` because authentication could
-not be verified. Successfully retrieved account or network details are retained.
+`delete DEVICE [--force]` and `cleanup REGEX [--include-online] [--force]` are experimental deletion attempts. The eero REST API does not provide working device deletion on consumer accounts. Use the eero app to forget a device. For these CLI commands, `--force` permits an attempt on an online device. Bulk `cleanup` also needs `--include-online` to select online devices.
 
-Profile schedules are profile-level in eero, not per-device. To restrict a single
-device without affecting a profile's other devices, create a dedicated profile for
-that device and assign only it.
+## Safety
 
-`profile-schedule` replaces the entire profile schedule with one bedtime block.
-Before confirmation, it reads and previews the existing block count and details,
-then shows the proposed days and times. Cancellation makes no changes. If the
-existing schedule cannot be read, the command stops before confirmation or any
-write. `--yes` skips input and still prints the replacement preview.
+On accounts with multiple networks, put `--network-id ID` before the subcommand for any network write. Without it, device and profile listings warn and use the first network. Commands that require one device or profile stop when the search is ambiguous.
 
-## What this CLI cannot do (and why)
-
-The eero REST and GraphQL APIs **do not expose any mutating operation on offline devices**. We verified this end-to-end:
-
-- `DELETE` on `/2.2/networks/<nid>/devices/<did>` returns `404` (also tested `/2.0/`, `/2.1/`, `/2.3/`, `/3.0/` API version prefixes; PATCH and OPTIONS too)
-- `PUT` with `{"forget": true}` / `{"is_forgotten": true}` / `{"remove": true}` returns `200` but silently no-ops
-- `POST` to `/devices/<id>/forget`, `/forget`, `/remove`, `/bulk_forget` all return `404`
-- `block_device` against an offline device returns `200` but does not flip the `blacklisted`, `paused`, `dropped`, or any other state field
-- The eero web admin SPA (`insight.eero.com`) ships **215 GraphQL mutations**; none match `*Forget*`, `*Delete*Device*`, or `*Remove*Device*` (only `BlockDevicesNetwork`, `EditDeviceNickname`, `EditDevicePaused`, `ToggleEeroBuiltinOnDevice`, `UnblockDevicesNetwork`, `UpdateDeviceSecondaryWan`)
-
-The mobile app's "Forget Device" button must use either a private/internal channel or be local-only display state. None of the public reverse-engineered libraries expose device removal: [`343max/eero-client`](https://github.com/343max/eero-client), [`fulviofreitas/eero-api`](https://github.com/fulviofreitas/eero-api), [`schmittx/home-assistant-eero`](https://github.com/schmittx/home-assistant-eero), or [`erikh/eero`](https://github.com/erikh/eero).
-
-**If you need to actually delete an offline device:**
-
-1. Open the eero mobile app, tap the device, three dots → "Forget Device". Eero auto-culls truly stale entries after ~30 days, so doing nothing also works.
-2. Or capture the real call via mitmproxy on your phone (left as an exercise; PR welcome if you find it).
+`block` and experimental `delete` send their requests without a confirmation prompt. The other write commands preview the change and prompt for confirmation. For those commands, `-y` or `--yes` skips the prompt. `profile-schedule` reads and previews existing blocks before replacing them, even with `--yes`. If it cannot read the current schedule, it stops before writing.
 
 ## Development
 
-```bash
-pip install -e ".[dev]"   # pytest, ruff, mypy
-ruff check .              # lint
-mypy                     # type-check
-pytest                   # unit tests (pure parse/filter/format logic, no network)
+In a Python 3.12 virtual environment, run the same commands as [CI](.github/workflows/ci.yml).
+
+```sh
+python -m pip install -e ".[dev]"
+ruff check .
+mypy
+pytest
 ```
 
-The tests cover the response-shape extraction, the device/profile match resolution
-(including the "refuse to guess when ambiguous" safety path that guards destructive
-commands), day/time validation, and the argparse command surface. CI runs all three
-checks on every push and PR (`.github/workflows/ci.yml`).
-
-## Underlying library
-
-[`eero-api`](https://github.com/fulviofreitas/eero-api) by Fulvio Freitas is a modern async client, version 4.1.3 at time of writing. Picked over the older `343max/eero-client` (last code push Feb 2024) because it's actively maintained, ships proper file-based credential storage, and has a clean async surface.
-
-## License
-
-MIT. See [LICENSE](./LICENSE).
-
----
-
-<p align="center"><a href="https://lidless.dev">Part of <strong>Lidless Labs</strong></a> &middot; the eye does not close</p>
-
-<p align="center"><sub><strong>Network:</strong> <a href="https://github.com/lidless-labs/librenmsctrl">librenmsctrl</a> &middot; <a href="https://github.com/lidless-labs/n8nctrl">n8nctrl</a> &middot; <a href="https://github.com/lidless-labs/watchtower">watchtower</a> &middot; <a href="https://github.com/lidless-labs/portgrid">portgrid</a> &middot; <a href="https://github.com/lidless-labs/cutsheet">cutsheet</a></sub></p>
-
-<p align="center"><sub><a href="https://lidless.dev">All tools</a> &middot; <a href="https://github.com/lidless-labs">Lidless Labs on GitHub</a></sub></p>
+The [tests](tests) cover parsing, filtering, formatting, and command behavior without contacting eero. The repository includes a [pre-push hook](hooks/pre-push) that checks tracked files with content-guard when installed. The project is licensed under the [MIT License](LICENSE).
