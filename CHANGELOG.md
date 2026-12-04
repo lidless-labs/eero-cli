@@ -22,6 +22,7 @@ publishing workflow yet, so tagging alone does not publish to PyPI.
 - Pinned `eero-api` below 6 to keep installs on the supported client interfaces.
 - `eero_cli.__version__` now reads the installed package version instead of a
   hardcoded string.
+- Package metadata uses the SPDX license expression `MIT`.
 - Confirmation and login prompts are written to stderr. When standard input is
   closed at a prompt, the command exits with code 2 and writes nothing.
 - `profile-block-apps` previews current, added, and removed apps, skips writes
@@ -47,7 +48,8 @@ publishing workflow yet, so tagging alone does not publish to PyPI.
 ## [0.1.1] - 2026-07-06
 
 Cut from the `release/eero-cli-readiness-2026-07-06` branch, which was not
-merged into `master`. The changes below are not on `master`.
+merged into `master`. `master` has its own tests and CI, but not this
+release's publishing workflow or package metadata changes.
 
 ### Added
 

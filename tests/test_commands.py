@@ -284,7 +284,7 @@ def apps_client(schedule_client):
     return schedule_client
 
 
-@pytest.mark.parametrize("premium_dns", [None, ["unexpected"], {"blocked_applications": ["tiktok"]}])
+@pytest.mark.parametrize("premium_dns", [None, {"blocked_applications": ["tiktok"]}])
 def test_block_apps_handles_premium_dns_payload(apps_client, premium_dns):
     apps_client.get_blocked_applications.return_value = {"data": {"premium_dns": premium_dns}}
     assert cli.main([*APP_COMMAND, "youtube", "--append", "-y"]) == 0
@@ -292,6 +292,13 @@ def test_block_apps_handles_premium_dns_payload(apps_client, premium_dns):
         profile_id="profile-1", network_id="net-1",
         applications=["tiktok", "youtube"] if isinstance(premium_dns, dict) else ["youtube"],
     )
+
+
+def test_block_apps_append_refuses_malformed_premium_dns(apps_client, capsys):
+    apps_client.get_blocked_applications.return_value = {"data": {"premium_dns": ["unexpected"]}}
+    assert cli.main([*APP_COMMAND, "youtube", "--append", "-y"]) == 3
+    assert "refusing --append" in capsys.readouterr().err
+    apps_client.set_blocked_applications.assert_not_awaited()
 
 
 def test_block_apps_previews_sorted_changes_before_prompt(apps_client, monkeypatch, capsys):

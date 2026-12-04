@@ -878,7 +878,10 @@ async def _block_profile_apps(args: argparse.Namespace) -> int:
                 current = premium_dns.get("blocked_applications")
         # premium_dns: null is a readable "no blocks"; a missing field is not, since
         # --append would then replace whatever the profile actually has.
-        readable = isinstance(data, dict) and ("blocked_applications" in data or "premium_dns" in data)
+        readable = isinstance(data, dict) and (
+            "blocked_applications" in data
+            or ("premium_dns" in data and isinstance(data["premium_dns"], dict | None))
+        )
         if args.append and (not readable or (current is not None and not isinstance(current, list))):
             print(
                 "cannot read the current blocked app list (unexpected response shape); "
