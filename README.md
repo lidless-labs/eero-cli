@@ -89,7 +89,7 @@ In a Python 3.12 or 3.13 virtual environment, run the same lint, type, and test 
 python -m pip install -e ".[dev]"
 ruff check .
 mypy
-pytest --cov=eero_cli --cov-report=term-missing --cov-fail-under=48
+pytest --cov=eero_cli --cov-report=term-missing --cov-fail-under=76
 ```
 
 The [tests](tests) cover parsing, filtering, formatting, and command behavior without contacting eero. The repository includes a [pre-push hook](hooks/pre-push) that checks tracked files with content-guard when installed. The project is licensed under the [MIT License](LICENSE).

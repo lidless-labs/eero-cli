@@ -9,7 +9,7 @@ python3 -m venv .venv
 .venv/bin/python -m pip install -e ".[dev]"
 .venv/bin/ruff check .
 .venv/bin/mypy
-.venv/bin/pytest --cov=eero_cli --cov-report=term-missing --cov-fail-under=48
+.venv/bin/pytest --cov=eero_cli --cov-report=term-missing --cov-fail-under=76
 ```
 
 These are the same checks CI runs on Python 3.12 and 3.13. The `hooks/pre-push`

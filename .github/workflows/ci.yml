@@ -41,7 +41,7 @@ jobs:
         run: mypy
 
       - name: Pytest
-        run: pytest --cov=eero_cli --cov-report=term-missing --cov-fail-under=48
+        run: pytest --cov=eero_cli --cov-report=term-missing --cov-fail-under=76
 
   dependency-audit:
     runs-on: ubuntu-latest
