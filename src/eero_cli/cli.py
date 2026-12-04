@@ -86,13 +86,18 @@ def _compile_pattern(pattern: str) -> re.Pattern[str]:
         raise SystemExit(f"invalid regex {pattern!r}: {e}") from e
 
 
-def _ensure_session_dir(path: Path) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+def _tighten_session_file(path: Path) -> None:
+    """Restrict an existing session file to 0600. Symlinks are left alone."""
     with contextlib.suppress(OSError, NotImplementedError):
         # lstat, not stat: never follow a symlink and change some other file's mode.
         mode = path.lstat().st_mode
         if S_ISREG(mode) and mode & 0o077:
             path.chmod(0o600)
+
+
+def _ensure_session_dir(path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    _tighten_session_file(path)
 
 
 async def _forget_device(client: EeroClient, network_id: str, device_id: str) -> dict[str, Any]:
@@ -871,7 +876,10 @@ async def _block_profile_apps(args: argparse.Namespace) -> int:
             current = data.get("blocked_applications")
             if not current and isinstance(premium_dns, dict):
                 current = premium_dns.get("blocked_applications")
-        if current is not None and not isinstance(current, list) and args.append:
+        # premium_dns: null is a readable "no blocks"; a missing field is not, since
+        # --append would then replace whatever the profile actually has.
+        readable = isinstance(data, dict) and ("blocked_applications" in data or "premium_dns" in data)
+        if args.append and (not readable or (current is not None and not isinstance(current, list))):
             print(
                 "cannot read the current blocked app list (unexpected response shape); "
                 "refusing --append because it would replace existing blocks",
@@ -953,11 +961,9 @@ async def _auth(args: argparse.Namespace) -> int:
                 print(f"\nPartial state saved to {args.session_path}.")
                 print("When the SMS arrives (within 30 min), finish with:")
                 print("  eero auth --code <CODE>")
-                with contextlib.suppress(OSError, NotImplementedError):
-                    os.chmod(args.session_path, 0o600)
+                _tighten_session_file(args.session_path)
                 return 0
-        with contextlib.suppress(OSError, NotImplementedError):
-            os.chmod(args.session_path, 0o600)
+        _tighten_session_file(args.session_path)
         networks_resp = await client.get_networks()
         nets = _extract_networks(networks_resp)
         print(f"Authenticated. Session written to {args.session_path}")
