@@ -15,12 +15,19 @@ publishing workflow yet, so tagging alone does not publish to PyPI.
 - Added commands to list and create profiles, assign or remove devices, set or
   clear bedtime schedules, and manage blocked apps.
 - Added Python 3.13 to CI and the package classifiers.
+- Added `eero --version` and an exit code table in the README.
 
 ### Changed
 
 - Pinned `eero-api` below 6 to keep installs on the supported client interfaces.
 - `eero_cli.__version__` now reads the installed package version instead of a
   hardcoded string.
+- Confirmation and login prompts are written to stderr. When standard input is
+  closed at a prompt, the command exits with code 2 and writes nothing.
+- `profile-block-apps` previews current, added, and removed apps, skips writes
+  that change nothing, and refuses `--append` when it cannot read the current
+  list.
+- `profiles --devices` fetches profile devices concurrently.
 
 ### Fixed
 
@@ -28,6 +35,14 @@ publishing workflow yet, so tagging alone does not publish to PyPI.
   authentication from remote validation errors.
 - Schedule writes use the maintained client methods. Replacing a schedule
   previews existing blocks even with `--yes` and stops if the read fails.
+
+### Security
+
+- Terminal output escapes control, format, and line separator characters in
+  values from eero, including bidi overrides that could reorder a line. JSON
+  output is unchanged.
+- Session files are created with mode `0600` and existing session files with
+  wider permissions are tightened, without following symlinks.
 
 ## [0.1.1] - 2026-07-06
 
