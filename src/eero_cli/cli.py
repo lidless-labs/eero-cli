@@ -1,7 +1,7 @@
 """eero-cli command-line interface.
 
 Wraps fulviofreitas/eero-api with two things it doesn't ship:
-  1. A device-forget call (DELETE /networks/<nid>/devices/<did>) — eero's app
+  1. A device-forget call (DELETE /networks/<nid>/devices/<did>). Eero's app
      uses this for the "Forget Device" button. Only works on offline devices.
   2. A bulk cleanup command for clearing stale entries by hostname/MAC pattern.
 """
@@ -14,9 +14,11 @@ import json
 import os
 import re
 import sys
+import unicodedata
 from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from stat import S_ISREG
 from typing import Any
 
 from eero.client import EeroClient
@@ -26,7 +28,55 @@ from eero.exceptions import (
     EeroException,
 )
 
+from eero_cli import __version__
+
 DEFAULT_SESSION_PATH = Path.home() / ".config" / "eero" / "session.json"
+
+
+def _safe(value: Any) -> str:
+    """Render remote values without terminal control or invisible formatting characters.
+
+    Escapes C0/C1 controls (Cc) plus format and separator characters (Cf, Zl, Zp),
+    which covers bidi overrides such as U+202E that can visually reorder a line.
+    """
+    return "".join(
+        _escape_char(ch) if unicodedata.category(ch) in _UNSAFE_CATEGORIES else ch
+        for ch in str(value)
+    )
+
+
+_UNSAFE_CATEGORIES = frozenset({"Cc", "Cf", "Zl", "Zp"})
+
+
+def _escape_char(ch: str) -> str:
+    code = ord(ch)
+    if code <= 0xFF:
+        return f"\\x{code:02x}"
+    return f"\\u{code:04x}" if code <= 0xFFFF else f"\\U{code:08x}"
+
+
+class _ConfirmationEOF(Exception):
+    """Stdin closed before confirmation."""
+
+
+def _prompt(text: str) -> str:
+    """Read one line, writing the prompt to stderr so piped stdout stays clean.
+
+    Raises EOFError after ending the prompt line when stdin is closed.
+    """
+    print(text, end="", file=sys.stderr, flush=True)
+    try:
+        return input("")
+    except EOFError:
+        print(file=sys.stderr)
+        raise
+
+
+def _confirm(prompt: str = "Proceed? [y/N] ") -> bool:
+    try:
+        return _prompt(prompt).strip().lower() in ("y", "yes")
+    except EOFError:
+        raise _ConfirmationEOF from None
 
 
 def _compile_pattern(pattern: str) -> re.Pattern[str]:
@@ -38,6 +88,11 @@ def _compile_pattern(pattern: str) -> re.Pattern[str]:
 
 def _ensure_session_dir(path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with contextlib.suppress(OSError, NotImplementedError):
+        # lstat, not stat: never follow a symlink and change some other file's mode.
+        mode = path.lstat().st_mode
+        if S_ISREG(mode) and mode & 0o077:
+            path.chmod(0o600)
 
 
 async def _forget_device(client: EeroClient, network_id: str, device_id: str) -> dict[str, Any]:
@@ -107,10 +162,10 @@ async def _resolve_network_id(client: EeroClient, requested: str | None = None, 
         for n in networks:
             if _network_id_of(n) == str(requested):
                 return str(requested)
-        names = ", ".join(f"{n.get('name')}={_network_id_of(n)}" for n in networks)
+        names = ", ".join(f"{_safe(n.get('name'))}={_safe(_network_id_of(n))}" for n in networks)
         raise SystemExit(f"--network-id {requested} not in account. Visible: {names}")
     if len(networks) > 1:
-        names = ", ".join(f"{n.get('name')}={_network_id_of(n)}" for n in networks)
+        names = ", ".join(f"{_safe(n.get('name'))}={_safe(_network_id_of(n))}" for n in networks)
         if destructive:
             raise SystemExit(
                 f"account has {len(networks)} networks ({names}); "
@@ -119,7 +174,7 @@ async def _resolve_network_id(client: EeroClient, requested: str | None = None, 
         print(f"warning: account has {len(networks)} networks ({names}); using first", file=sys.stderr)
     nid = _network_id_of(networks[0])
     if nid is None:
-        raise SystemExit(f"Could not extract network id from: {networks[0]}")
+        raise SystemExit(f"Could not extract network id from: {_safe(networks[0])}")
     return nid
 
 
@@ -220,7 +275,7 @@ def _filter_devices(
 ) -> list[dict[str, Any]]:
     result = devices
     if name_regex:
-        pat = re.compile(name_regex, re.IGNORECASE)
+        pat = _compile_pattern(name_regex)
         result = [d for d in result if pat.search(_device_search_text(d))]
     if search:
         result = [d for d in result if _matches_terms(_device_search_text(d), search)]
@@ -285,10 +340,10 @@ def _print_device_table(devices: Iterable[dict[str, Any]]) -> None:
     print("-" * len(header))
     for d in rows:
         state = "online" if d.get("connected") else "offline"
-        mac = d.get("mac") or "?"
-        ip = d.get("ip") or "-"
-        last = _fmt_last_active(d.get("last_active"))
-        name = _device_label(d)
+        mac = _safe(d.get("mac") or "?")
+        ip = _safe(d.get("ip") or "-")
+        last = _safe(_fmt_last_active(d.get("last_active")))
+        name = _safe(_device_label(d))
         print(f"{state:<8} {mac:<18} {ip:<16} {last:<12} {name}")
     print(f"\n{len(rows)} device(s)")
 
@@ -302,10 +357,10 @@ def _print_profile_table(profiles: Iterable[dict[str, Any]]) -> None:
     print(header)
     print("-" * len(header))
     for p in rows:
-        pid = str(p.get("id") or _profile_id_from_url(p.get("url", "")) or "?")
+        pid = _safe(p.get("id") or _profile_id_from_url(p.get("url", "")) or "?")
         raw_devices = p.get("devices")
         devices = raw_devices if isinstance(raw_devices, list) else []
-        print(f"{pid:<10} {len(devices):<7} {_profile_label(p)}")
+        print(f"{pid:<10} {len(devices):<7} {_safe(_profile_label(p))}")
     print(f"\n{len(rows)} profile(s)")
 
 
@@ -405,8 +460,6 @@ async def _list_devices(args: argparse.Namespace) -> int:
         nid = await _resolve_network_id(client, args.network_id)
         resp = await client.get_devices(network_id=nid)
         devices = _extract_data_list(resp, "devices")
-        if args.filter:
-            _compile_pattern(args.filter)  # surface regex errors early
         filtered = _filter_devices(
             devices,
             name_regex=args.filter,
@@ -435,15 +488,15 @@ async def _block(args: argparse.Namespace) -> int:
             return 1
         did = _device_id_from_url(match.get("url", ""))
         if not did:
-            print(f"matched {_device_label(match)} but device has no URL/id; cannot mutate", file=sys.stderr)
+            print(f"matched {_safe(_device_label(match))} but device has no URL/id; cannot mutate", file=sys.stderr)
             return 1
         try:
             await client.block_device(device_id=did, blocked=not args.unblock, network_id=nid)
         except EeroAPIException as e:
-            print(f"eero refused: {e}", file=sys.stderr)
+            print(f"eero refused: {_safe(e)}", file=sys.stderr)
             return 3
         verb = "unblocked" if args.unblock else "blocked"
-        print(f"{verb} {_device_label(match)} ({match.get('mac')})")
+        print(f"{verb} {_safe(_device_label(match))} ({_safe(match.get('mac'))})")
     return 0
 
 
@@ -473,8 +526,7 @@ async def _block_cleanup(args: argparse.Namespace) -> int:
         _print_device_table(candidates)
         if not args.yes:
             print()
-            reply = input("Proceed? [y/N] ").strip().lower()
-            if reply not in ("y", "yes"):
+            if not _confirm():
                 print("aborted")
                 return 0
         ok = 0
@@ -482,14 +534,14 @@ async def _block_cleanup(args: argparse.Namespace) -> int:
         for d in candidates:
             did = _device_id_from_url(d.get("url", ""))
             if not did:
-                print(f"  fail: {_device_label(d)} {d.get('mac')} -> no device URL")
+                print(f"  fail: {_safe(_device_label(d))} {_safe(d.get('mac'))} -> no device URL")
                 failed += 1
                 continue
             try:
                 await client.block_device(device_id=did, blocked=not args.unblock, network_id=nid)
                 ok += 1
             except EeroAPIException as e:
-                print(f"  fail: {_device_label(d)} {d.get('mac')} -> {e}")
+                print(f"  fail: {_safe(_device_label(d))} {_safe(d.get('mac'))} -> {_safe(e)}")
                 failed += 1
         print(f"\n{ok} {verb}ed, {failed} failed")
         return 0 if failed == 0 else 4
@@ -505,7 +557,7 @@ async def _delete_one(args: argparse.Namespace) -> int:
             return 1
         if match.get("connected") and not args.force:
             print(
-                f"Device {_device_label(match)} ({match.get('mac')}) is online. "
+                f"Device {_safe(_device_label(match))} ({_safe(match.get('mac'))}) is online. "
                 "Eero refuses to forget online devices. Disconnect it first, "
                 "or pass --force to attempt anyway.",
                 file=sys.stderr,
@@ -513,14 +565,14 @@ async def _delete_one(args: argparse.Namespace) -> int:
             return 2
         did = _device_id_from_url(match.get("url", ""))
         if not did:
-            print(f"matched {_device_label(match)} but device has no URL/id; cannot mutate", file=sys.stderr)
+            print(f"matched {_safe(_device_label(match))} but device has no URL/id; cannot mutate", file=sys.stderr)
             return 1
         try:
             await _forget_device(client, nid, did)
         except EeroAPIException as e:
-            print(f"eero refused: {e}", file=sys.stderr)
+            print(f"eero refused: {_safe(e)}", file=sys.stderr)
             return 3
-        print(f"forgot {_device_label(match)} ({match.get('mac')})")
+        print(f"forgot {_safe(_device_label(match))} ({_safe(match.get('mac'))})")
     return 0
 
 
@@ -542,16 +594,15 @@ async def _cleanup(args: argparse.Namespace) -> int:
         _print_device_table(candidates)
         if not args.yes:
             print()
-            reply = input("Proceed? [y/N] ").strip().lower()
-            if reply not in ("y", "yes"):
+            if not _confirm():
                 print("aborted")
                 return 0
         ok = 0
         failed = 0
         for d in candidates:
             did = _device_id_from_url(d.get("url", ""))
-            label = _device_label(d)
-            mac = d.get("mac")
+            label = _safe(_device_label(d))
+            mac = _safe(d.get("mac"))
             if not did:
                 print(f"  failed: {label} {mac} -> no device URL")
                 failed += 1
@@ -564,7 +615,7 @@ async def _cleanup(args: argparse.Namespace) -> int:
                 print(f"  forgot: {label} {mac}")
                 ok += 1
             except EeroAPIException as e:
-                print(f"  failed: {label} {mac} -> {e}")
+                print(f"  failed: {label} {mac} -> {_safe(e)}")
                 failed += 1
         print(f"\n{ok} forgotten, {failed} failed")
         return 0 if failed == 0 else 4
@@ -577,25 +628,35 @@ async def _list_profiles(args: argparse.Namespace) -> int:
         profiles = _extract_data_list(resp, "profiles")
         if args.search:
             profiles = [p for p in profiles if _matches_terms(_profile_search_text(p), args.search)]
+        profile_devices: list[list[dict[str, Any]]] = []
+        if args.devices:
+            profile_ids = [str(p.get("id") or _profile_id_from_url(p.get("url", ""))) for p in profiles]
+            unique_ids = list(dict.fromkeys(pid for pid in profile_ids if pid))
+            results = await asyncio.gather(
+                *(client.get_profile_devices(profile_id=pid, network_id=nid) for pid in unique_ids),
+                return_exceptions=True,
+            )
+            # Wait for every fetch before raising so no request outlives the client session.
+            for result in results:
+                if isinstance(result, BaseException):
+                    raise result
+            devices_by_id = {
+                pid: _extract_data_list(detail, "devices") for pid, detail in zip(unique_ids, results, strict=True)
+            }
+            profile_devices = [devices_by_id.get(pid, []) for pid in profile_ids]
+        # All fetches succeed before anything is printed, so a failure leaves no partial table.
         if args.json:
-            result = []
-            for p in profiles:
-                entry = dict(p)
-                if args.devices:
-                    pid = str(p.get("id") or _profile_id_from_url(p.get("url", "")))
-                    detail = await client.get_profile_devices(profile_id=pid, network_id=nid)
-                    entry["devices"] = _extract_data_list(detail, "devices")
-                result.append(entry)
-            _dump_json(result)
+            if args.devices:
+                profiles = [
+                    {**profile, "devices": devices}
+                    for profile, devices in zip(profiles, profile_devices, strict=True)
+                ]
+            _dump_json(profiles)
             return 0
         _print_profile_table(profiles)
-        if args.devices:
-            for p in profiles:
-                pid = str(p.get("id") or _profile_id_from_url(p.get("url", "")))
-                detail = await client.get_profile_devices(profile_id=pid, network_id=nid)
-                devices = _extract_data_list(detail, "devices")
-                print(f"\n{_profile_label(p)}:")
-                _print_device_table(devices)
+        for profile, devices in zip(profiles, profile_devices, strict=False):
+            print(f"\n{_safe(_profile_label(profile))}:")
+            _print_device_table(devices)
     return 0
 
 
@@ -641,13 +702,13 @@ async def _status(args: argparse.Namespace) -> int:
     print(f"{'session:':<14}{args.session_path}")
     for key in ("name", "email", "phone"):
         if account.get(key):
-            print(f"{key + ':':<14}{account[key]}")
+            print(f"{key + ':':<14}{_safe(account[key])}")
     if authed or networks:
         print(f"{'networks:':<14}{len(networks)}")
         for n in networks:
-            print(f"  - {n.get('name')} ({_network_id_of(n)})")
+            print(f"  - {_safe(n.get('name'))} ({_safe(_network_id_of(n))})")
     if error:
-        print(error["message"], file=sys.stderr)
+        print(_safe(error["message"]), file=sys.stderr)
     if authed is False:
         print("(run `eero auth` to sign in)")
     return exit_code
@@ -662,20 +723,18 @@ async def _rename_device(args: argparse.Namespace) -> int:
             return 1
         did = _device_id_from_url(match.get("url", ""))
         if not did:
-            print(f"matched {_device_label(match)} but device has no URL/id; cannot rename", file=sys.stderr)
+            print(f"matched {_safe(_device_label(match))} but device has no URL/id; cannot rename", file=sys.stderr)
             return 1
-        print(f"Will rename {_device_label(match)} ({match.get('mac')}) -> {args.nickname}")
-        if not args.yes:
-            reply = input("Proceed? [y/N] ").strip().lower()
-            if reply not in ("y", "yes"):
-                print("aborted")
-                return 0
+        print(f"Will rename {_safe(_device_label(match))} ({_safe(match.get('mac'))}) -> {args.nickname}")
+        if not args.yes and not _confirm():
+            print("aborted")
+            return 0
         try:
             await client.set_device_nickname(device_id=did, nickname=args.nickname, network_id=nid)
         except EeroAPIException as e:
-            print(f"eero refused: {e}", file=sys.stderr)
+            print(f"eero refused: {_safe(e)}", file=sys.stderr)
             return 3
-        print(f"renamed {_device_label(match)} -> {args.nickname}")
+        print(f"renamed {_safe(_device_label(match))} -> {args.nickname}")
     return 0
 
 
@@ -702,7 +761,7 @@ async def _assign_profile_device(args: argparse.Namespace) -> int:
         for device in matches:
             url = device.get("url")
             if not url:
-                print(f"matched {_device_label(device)} but device has no URL; cannot assign", file=sys.stderr)
+                print(f"matched {_safe(_device_label(device))} but device has no URL; cannot assign", file=sys.stderr)
                 return 1
             if args.remove:
                 if url in seen:
@@ -716,18 +775,16 @@ async def _assign_profile_device(args: argparse.Namespace) -> int:
 
         verb = "remove from" if args.remove else "assign to"
         if not changed:
-            print(f"No changes needed for {_profile_label(profile)}")
+            print(f"No changes needed for {_safe(_profile_label(profile))}")
             return 0
-        print(f"Will {verb} profile {_profile_label(profile)}:")
+        print(f"Will {verb} profile {_safe(_profile_label(profile))}:")
         _print_device_table(changed)
-        if not args.yes:
-            reply = input("Proceed? [y/N] ").strip().lower()
-            if reply not in ("y", "yes"):
-                print("aborted")
-                return 0
+        if not args.yes and not _confirm():
+            print("aborted")
+            return 0
 
         await client.set_profile_devices(profile_id=profile_id, device_urls=urls, network_id=nid)
-        print(f"updated {_profile_label(profile)}; {len(urls)} device(s) assigned")
+        print(f"updated {_safe(_profile_label(profile))}; {len(urls)} device(s) assigned")
     return 0
 
 
@@ -735,16 +792,14 @@ async def _create_profile(args: argparse.Namespace) -> int:
     async with _client(args) as client:
         nid = await _resolve_network_id(client, args.network_id, destructive=True)
         print(f"Will create profile: {args.name}")
-        if not args.yes:
-            reply = input("Proceed? [y/N] ").strip().lower()
-            if reply not in ("y", "yes"):
-                print("aborted")
-                return 0
+        if not args.yes and not _confirm():
+            print("aborted")
+            return 0
         resp = await client.create_profile(name=args.name, network_id=nid)
         data = resp.get("data", {}) if isinstance(resp, dict) else {}
         created = data if isinstance(data, dict) else {}
         pid = created.get("id") or _profile_id_from_url(created.get("url", ""))
-        print(f"created {_profile_label(created) if created else args.name} ({pid or 'unknown id'})")
+        print(f"created {_safe(_profile_label(created)) if created else args.name} ({_safe(pid or 'unknown id')})")
     return 0
 
 
@@ -762,21 +817,19 @@ async def _schedule_profile(args: argparse.Namespace) -> int:
         block = _bedtime_block(days, start, end)
         profile_data = await _get_profile_data(client, nid, profile_id)
         existing = _count_schedules(profile_data)
-        print(f"Will replace {existing} existing schedule block(s) on {_profile_label(profile)}:")
+        print(f"Will replace {existing} existing schedule block(s) on {_safe(_profile_label(profile))}:")
         if existing:
             for scheduled_block in profile_data["schedule"]:
                 print(f"  - {json.dumps(scheduled_block, sort_keys=True)}")
         print("The new single bedtime block replaces the entire schedule.")
-        print(f"Will set bedtime block on {_profile_label(profile)}: {start}-{end} on {', '.join(days)}")
-        if not args.yes:
-            reply = input("Proceed? [y/N] ").strip().lower()
-            if reply not in ("y", "yes"):
-                print("aborted")
-                return 0
+        print(f"Will set bedtime block on {_safe(_profile_label(profile))}: {start}-{end} on {', '.join(days)}")
+        if not args.yes and not _confirm():
+            print("aborted")
+            return 0
         await client.set_profile_schedule(profile_id=profile_id, time_blocks=[block], network_id=nid)
         if existing:
             print(f"replaced {existing} existing schedule(s)")
-        print(f"schedule updated for {_profile_label(profile)}")
+        print(f"schedule updated for {_safe(_profile_label(profile))}")
     return 0
 
 
@@ -788,20 +841,21 @@ async def _clear_profile_schedule(args: argparse.Namespace) -> int:
         if not profile:
             return 1
         profile_id = str(profile.get("id") or _profile_id_from_url(profile.get("url", "")))
-        print(f"Will clear schedule for {_profile_label(profile)}")
-        if not args.yes:
-            reply = input("Proceed? [y/N] ").strip().lower()
-            if reply not in ("y", "yes"):
-                print("aborted")
-                return 0
+        print(f"Will clear schedule for {_safe(_profile_label(profile))}")
+        if not args.yes and not _confirm():
+            print("aborted")
+            return 0
         cleared = _count_schedules(await _get_profile_data(client, nid, profile_id))
         await client.clear_profile_schedule(profile_id=profile_id, network_id=nid)
-        print(f"schedule cleared for {_profile_label(profile)} ({cleared} removed)")
+        print(f"schedule cleared for {_safe(_profile_label(profile))} ({cleared} removed)")
     return 0
 
 
 async def _block_profile_apps(args: argparse.Namespace) -> int:
-    apps = [a.strip().lower() for a in args.applications if a.strip()]
+    apps = list(dict.fromkeys(a.strip().lower() for a in args.applications if a.strip()))
+    if not apps:
+        print("Specify at least one application to block.", file=sys.stderr)
+        return 2
     async with _client(args) as client:
         nid = await _resolve_network_id(client, args.network_id, destructive=True)
         profiles = _extract_data_list(await client.get_profiles(network_id=nid, refresh_cache=True), "profiles")
@@ -811,21 +865,39 @@ async def _block_profile_apps(args: argparse.Namespace) -> int:
         profile_id = str(profile.get("id") or _profile_id_from_url(profile.get("url", "")))
         current_resp = await client.get_blocked_applications(profile_id=profile_id, network_id=nid)
         data = current_resp.get("data", {}) if isinstance(current_resp, dict) else {}
-        current: list[Any] = []
+        current: Any = None
         if isinstance(data, dict):
-            current = data.get("blocked_applications") or data.get("premium_dns", {}).get("blocked_applications") or []
-        current = [str(a).lower() for a in current] if isinstance(current, list) else []
-        final = apps
-        if args.append:
-            final = sorted(set(current) | set(apps))
-        print(f"Will set blocked apps for {_profile_label(profile)}: {', '.join(final) or '(none)'}")
-        if not args.yes:
-            reply = input("Proceed? [y/N] ").strip().lower()
-            if reply not in ("y", "yes"):
-                print("aborted")
-                return 0
+            premium_dns = data.get("premium_dns") or {}
+            current = data.get("blocked_applications")
+            if not current and isinstance(premium_dns, dict):
+                current = premium_dns.get("blocked_applications")
+        if current is not None and not isinstance(current, list) and args.append:
+            print(
+                "cannot read the current blocked app list (unexpected response shape); "
+                "refusing --append because it would replace existing blocks",
+                file=sys.stderr,
+            )
+            return 3
+        current_apps = (
+            {str(app).strip().lower() for app in current if app is not None and str(app).strip()}
+            if isinstance(current, list)
+            else set()
+        )
+        final = sorted(current_apps.union(apps)) if args.append else apps
+        added = set(final) - current_apps
+        removed = current_apps - set(final)
+        if not added and not removed:
+            print("No changes needed")
+            return 0
+        print(f"Will set blocked apps for {_safe(_profile_label(profile))}: {', '.join(map(_safe, final))}")
+        print(f"  Currently blocked: {', '.join(_safe(app) for app in sorted(current_apps)) or '(none)'}")
+        print(f"  Will add: {', '.join(_safe(app) for app in sorted(added)) or '(none)'}")
+        print(f"  Will remove: {', '.join(_safe(app) for app in sorted(removed)) or '(none)'}")
+        if not args.yes and not _confirm():
+            print("aborted")
+            return 0
         await client.set_blocked_applications(profile_id=profile_id, applications=final, network_id=nid)
-        print(f"blocked applications updated for {_profile_label(profile)}")
+        print(f"blocked applications updated for {_safe(_profile_label(profile))}")
     return 0
 
 
@@ -835,6 +907,13 @@ async def _auth(args: argparse.Namespace) -> int:
       eero auth --code <code>           -> completes verify against persisted state
       eero auth <identifier> --code <c> -> single-shot if you somehow have both
     Falls back to interactive input() when neither is given (works in a real TTY)."""
+    identifier = args.identifier
+    if not identifier and not args.code:
+        try:
+            identifier = _prompt("eero login (phone or email): ").strip()
+        except EOFError:
+            print("stdin reached EOF. Run `eero auth <identifier>` with a phone number or email.", file=sys.stderr)
+            return 2
     _ensure_session_dir(args.session_path)
     async with EeroClient(
         cookie_file=str(args.session_path),
@@ -847,7 +926,6 @@ async def _auth(args: argparse.Namespace) -> int:
                 print("verify failed: eero rejected the code", file=sys.stderr)
                 return 1
         else:
-            identifier = args.identifier or input("eero login (phone or email): ").strip()
             login_ok = await client.login(identifier)
             if not login_ok:
                 print(
@@ -865,7 +943,7 @@ async def _auth(args: argparse.Namespace) -> int:
             else:
                 # WORKAROUND: eero-api FileStorage auto-clears any session whose
                 # session_expiry is None when loading (auth_storage.py line ~136).
-                # Between login and verify, expiry is legitimately None — but that
+                # Between login and verify, expiry is legitimately None, but that
                 # makes split-process auth impossible. Stamp a 30-minute placeholder
                 # so the next `eero auth --code <c>` invocation can load the
                 # pre-verify session_id and complete the verify call.
@@ -875,10 +953,10 @@ async def _auth(args: argparse.Namespace) -> int:
                 print(f"\nPartial state saved to {args.session_path}.")
                 print("When the SMS arrives (within 30 min), finish with:")
                 print("  eero auth --code <CODE>")
-                with contextlib.suppress(OSError):
+                with contextlib.suppress(OSError, NotImplementedError):
                     os.chmod(args.session_path, 0o600)
                 return 0
-        with contextlib.suppress(OSError):
+        with contextlib.suppress(OSError, NotImplementedError):
             os.chmod(args.session_path, 0o600)
         networks_resp = await client.get_networks()
         nets = _extract_networks(networks_resp)
@@ -886,7 +964,7 @@ async def _auth(args: argparse.Namespace) -> int:
         print(f"Networks visible: {len(nets)}")
         for n in nets:
             nid = n.get("id") or (n.get("url", "").rstrip("/").rsplit("/", 1)[-1] if n.get("url") else "?")
-            print(f"  - {n.get('name')} ({nid})")
+            print(f"  - {_safe(n.get('name'))} ({_safe(nid)})")
     return 0
 
 
@@ -903,6 +981,7 @@ def _build_parser() -> argparse.ArgumentParser:
         prog="eero",
         description="Tiny CLI for the eero mesh API (auth, list devices, forget, bulk cleanup).",
     )
+    p.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     p.add_argument(
         "--session-path",
         type=Path,
@@ -1026,23 +1105,34 @@ def _build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
+    previous_umask = None
+    with contextlib.suppress(OSError, NotImplementedError):
+        previous_umask = os.umask(0o077)
     try:
         return asyncio.run(args.func(args))
+    except _ConfirmationEOF:
+        print("stdin reached EOF. Use -y/--yes to confirm without interactive input.", file=sys.stderr)
+        print("aborted", file=sys.stderr)
+        return 2
     except KeyboardInterrupt:
         print("\naborted", file=sys.stderr)
         return 130
     except EeroAuthenticationException as e:
-        print(f"auth error: {e}\n(run `eero auth` to sign in)", file=sys.stderr)
+        print(f"auth error: {_safe(e)}\n(run `eero auth` to sign in)", file=sys.stderr)
         return 1
     except EeroAPIException as e:
-        print(f"eero API error: {e}", file=sys.stderr)
+        print(f"eero API error: {_safe(e)}", file=sys.stderr)
         return 3
     except EeroException as e:
-        print(f"eero client error: {e}", file=sys.stderr)
+        print(f"eero client error: {_safe(e)}", file=sys.stderr)
         return 3
     except OSError as e:
-        print(f"network/file error: {e}", file=sys.stderr)
+        print(f"network/file error: {_safe(e)}", file=sys.stderr)
         return 4
+    finally:
+        if previous_umask is not None:
+            with contextlib.suppress(OSError, NotImplementedError):
+                os.umask(previous_umask)
 
 
 if __name__ == "__main__":
