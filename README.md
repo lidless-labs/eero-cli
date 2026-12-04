@@ -31,11 +31,11 @@ eero auth --code CODE
 
 The first invocation saves a pending session with a 30-minute local expiry so a second invocation can load it. After verification, the client saves the authenticated session and the CLI lists the networks visible to the account. Start again with `eero auth` when you need to sign in again.
 
-Credentials are stored in a local JSON file at `~/.config/eero/session.json` by default. The CLI uses file storage with keyring disabled and attempts to set the session file mode to `0600` after each successful auth step. Put `--session-path PATH` before the subcommand to use a different file. Use the same path for both auth steps and later commands. The CLI defines no configuration environment variables.
+Credentials are stored in a local JSON file at `~/.config/eero/session.json` by default. The CLI uses file storage with keyring disabled. On platforms with POSIX permissions, it creates session files with mode `0600` and tightens existing session files that grant group or other access. Put `--session-path PATH` before the subcommand to use a different file. Use the same path for both auth steps and later commands. The CLI defines no configuration environment variables.
 
 ## Commands
 
-Run `eero --help` for the command list and `eero COMMAND --help` for a command's options. See the [CLI source](src/eero_cli/cli.py) for matching and output details.
+Run `eero --help` for the command list and `eero COMMAND --help` for a command's options. Run `eero --version` to print the installed version. See the [CLI source](src/eero_cli/cli.py) for matching and output details.
 
 ### Read network data
 
@@ -58,7 +58,7 @@ Run `eero --help` for the command list and `eero COMMAND --help` for a command's
 | `profile-assign PROFILE DEVICE [DEVICE ...] [--remove]` | Adds matching devices to a profile or removes them with `--remove`. |
 | `profile-schedule PROFILE --start HH:MM --end HH:MM [--days DAYS]` | Replaces the profile's whole schedule with one bedtime block. Use 24-hour times. Days default to `all` and also accept `weekdays`, `weekends`, or comma-separated day names. |
 | `profile-schedule-clear PROFILE` | Clears the profile schedule. |
-| `profile-block-apps PROFILE APP [APP ...] [--append]` | Replaces the profile's blocked app list. Use `--append` to merge with the current list. |
+| `profile-block-apps PROFILE APP [APP ...] [--append]` | Replaces the blocked app list after previewing the current list, additions, and removals. Use `--append` to keep existing blocks. Requires at least one app and skips writes when the list already matches. |
 
 `delete DEVICE [--force]` and `cleanup REGEX [--include-online] [--force]` are experimental deletion attempts. The eero REST API does not provide working device deletion on consumer accounts. Use the eero app to forget a device. For these CLI commands, `--force` permits an attempt on an online device. Bulk `cleanup` also needs `--include-online` to select online devices.
 
@@ -66,7 +66,7 @@ Run `eero --help` for the command list and `eero COMMAND --help` for a command's
 
 On accounts with multiple networks, put `--network-id ID` before the subcommand for any network write. Without it, device and profile listings warn and use the first network. Commands that require one device or profile stop when the search is ambiguous.
 
-`block` and experimental `delete` send their requests without a confirmation prompt. The other write commands preview the change and prompt for confirmation. For those commands, `-y` or `--yes` skips the prompt. `profile-schedule` reads and previews existing blocks before replacing them, even with `--yes`. If it cannot read the current schedule, it stops before writing.
+`block` and experimental `delete` send their requests without a confirmation prompt. The other write commands preview the change and prompt for confirmation. For those commands, `-y` or `--yes` skips the prompt. If standard input reaches EOF at the prompt, the command aborts with exit code `2`. An explicit `n` aborts with exit code `0`. `profile-schedule` reads and previews existing blocks before replacing them, even with `--yes`. If it cannot read the current schedule, it stops before writing.
 
 ## Development
 

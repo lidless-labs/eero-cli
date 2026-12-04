@@ -1,11 +1,15 @@
 """Command-boundary regressions using synthetic clients, without credentials or IO."""
 
+import asyncio
 import json
+import os
+from pathlib import Path
+from stat import S_IMODE
 from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from eero_cli import cli
+from eero_cli import __version__, cli
 from eero_cli.cli import EeroAPIException, EeroAuthenticationException, EeroException
 
 
@@ -179,3 +183,239 @@ def test_schedule_with_no_existing_blocks_still_previews(schedule_client, monkey
     assert cli.main([*SCHEDULE_COMMAND, "--yes"]) == 0
     prompt.assert_not_called()
     schedule_client.set_profile_schedule.assert_awaited_once()
+
+
+REMOTE_TEXT = "remote\x1b\x07\r\n\t\x7f\x9b"
+DISPLAY_TEXT = r"remote\x1b\x07\x0d\x0a\x09\x7f\x9b"
+
+
+@pytest.fixture
+def device_client(client):
+    client.get_networks.return_value = {"data": [{"id": "net-1", "name": REMOTE_TEXT}]}
+    client.get_devices = AsyncMock(return_value={"data": [
+        {"url": "/devices/device-1", "hostname": REMOTE_TEXT, "mac": REMOTE_TEXT},
+    ]})
+    client.block_device = AsyncMock()
+    client.set_device_nickname = AsyncMock()
+    return client
+
+
+def test_device_text_escapes_controls_and_json_preserves_them(device_client, capsys):
+    assert cli.main(["devices"]) == 0
+    output = capsys.readouterr().out
+    assert output.count(DISPLAY_TEXT) == 2
+    assert "\x1b" not in output
+    assert cli.main(["devices", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out) == device_client.get_devices.return_value["data"]
+
+
+def test_device_mutation_uses_raw_id_and_escapes_remote_output(device_client, capsys):
+    device_client.get_devices.return_value["data"][0]["url"] = f"/devices/{REMOTE_TEXT}"
+    assert cli.main(["block", REMOTE_TEXT]) == 0
+    device_client.block_device.assert_awaited_once_with(device_id=REMOTE_TEXT, blocked=True, network_id="net-1")
+    assert capsys.readouterr().out == f"blocked {DISPLAY_TEXT} ({DISPLAY_TEXT})\n"
+
+
+@pytest.mark.parametrize("json_mode", [False, True])
+def test_status_escapes_remote_text_only_in_human_output(client, capsys, json_mode):
+    client.get_account.return_value = {"data": {"name": REMOTE_TEXT}}
+    client.get_networks.return_value = {"data": [{"id": REMOTE_TEXT, "name": REMOTE_TEXT}]}
+    assert cli.main(["status", *(["--json"] if json_mode else [])]) == 0
+    output = capsys.readouterr().out
+    if json_mode:
+        result = json.loads(output)
+        assert result["account"]["name"] == REMOTE_TEXT
+        assert result["networks"] == [{"id": REMOTE_TEXT, "name": REMOTE_TEXT}]
+    else:
+        assert output.count(DISPLAY_TEXT) == 3
+
+
+def test_remote_error_escapes_controls(device_client, capsys):
+    device_client.block_device.side_effect = EeroException(REMOTE_TEXT)
+    assert cli.main(["block", "device-1"]) == 3
+    assert capsys.readouterr().err == f"eero client error: {DISPLAY_TEXT}\n"
+
+
+@pytest.mark.parametrize(("command", "method"), [
+    (["rename", "device-1", "new name"], "set_device_nickname"),
+    (["block-cleanup", "remote"], "block_device"),
+    (["cleanup", "remote"], "_forget_device"),
+    (["profile-create", "New Profile"], "create_profile"),
+    (["profile-assign", "Test Profile", "device-1"], "set_profile_devices"),
+    (SCHEDULE_COMMAND, "set_profile_schedule"),
+    (["profile-schedule-clear", "Test Profile"], "clear_profile_schedule"),
+    (["profile-block-apps", "Test Profile", "youtube"], "set_blocked_applications"),
+])
+def test_confirmation_eof_aborts_without_writing(
+    device_client, schedule_client, monkeypatch, capsys, command, method,
+):
+    device_client.get_profile_devices = AsyncMock(return_value={"data": {"devices": []}})
+    device_client.get_blocked_applications = AsyncMock(return_value={"data": {}})
+    write = AsyncMock()
+    if method == "_forget_device":
+        monkeypatch.setattr(cli, method, write)
+    else:
+        setattr(schedule_client, method, write)
+    monkeypatch.setattr("builtins.input", Mock(side_effect=EOFError))
+    assert cli.main(command) == 2
+    assert not write.await_count
+    output = capsys.readouterr()
+    assert "aborted" in output.out
+    assert "stdin" in output.err and "-y/--yes" in output.err
+
+
+def test_auth_eof_explains_how_to_supply_identifier(client, monkeypatch, capsys, tmp_path):
+    client.login = AsyncMock()
+    monkeypatch.setattr(cli, "EeroClient", Mock(return_value=client))
+    monkeypatch.setattr("builtins.input", Mock(side_effect=EOFError))
+    assert cli.main(["--session-path", str(tmp_path / "session.json"), "auth"]) == 2
+    assert "eero auth <identifier>" in capsys.readouterr().err
+    client.login.assert_not_awaited()
+
+
+APP_COMMAND = ["profile-block-apps", "Test Profile"]
+
+
+@pytest.fixture
+def apps_client(schedule_client):
+    schedule_client.get_blocked_applications = AsyncMock()
+    schedule_client.set_blocked_applications = AsyncMock()
+    return schedule_client
+
+
+@pytest.mark.parametrize("premium_dns", [None, ["unexpected"], {"blocked_applications": ["tiktok"]}])
+def test_block_apps_handles_premium_dns_payload(apps_client, premium_dns):
+    apps_client.get_blocked_applications.return_value = {"data": {"premium_dns": premium_dns}}
+    assert cli.main([*APP_COMMAND, "youtube", "--append", "-y"]) == 0
+    apps_client.set_blocked_applications.assert_awaited_once_with(
+        profile_id="profile-1", network_id="net-1",
+        applications=["tiktok", "youtube"] if isinstance(premium_dns, dict) else ["youtube"],
+    )
+
+
+def test_block_apps_previews_sorted_changes_before_prompt(apps_client, monkeypatch, capsys):
+    apps_client.get_blocked_applications.return_value = {
+        "data": {"blocked_applications": ["zeta", "keep", "beta"]},
+    }
+
+    def confirm(prompt):
+        output = capsys.readouterr().out
+        assert "Currently blocked: beta, keep, zeta" in output
+        assert "Will add: alpha, youtube" in output
+        assert "Will remove: beta, zeta" in output
+        apps_client.set_blocked_applications.assert_not_awaited()
+        return "y"
+
+    monkeypatch.setattr("builtins.input", confirm)
+    assert cli.main([*APP_COMMAND, "youtube", "keep", "alpha"]) == 0
+    apps_client.set_blocked_applications.assert_awaited_once_with(
+        profile_id="profile-1", network_id="net-1", applications=["youtube", "keep", "alpha"],
+    )
+
+
+@pytest.mark.parametrize("append", [False, True])
+def test_block_apps_noop_skips_prompt_and_write(apps_client, monkeypatch, capsys, append):
+    apps_client.get_blocked_applications.return_value = {"data": {"blocked_applications": ["youtube", "tiktok"]}}
+    prompt = Mock(return_value="y")
+    monkeypatch.setattr("builtins.input", prompt)
+    assert cli.main([*APP_COMMAND, "tiktok", "YouTube", *(["--append"] if append else [])]) == 0
+    assert "No changes needed" in capsys.readouterr().out
+    prompt.assert_not_called()
+    apps_client.set_blocked_applications.assert_not_awaited()
+
+
+def test_block_apps_rejects_whitespace_only_arguments(apps_client, capsys):
+    apps_client.get_blocked_applications.return_value = {"data": {"blocked_applications": ["youtube"]}}
+    assert cli.main([*APP_COMMAND, "  ", "\t", "-y"]) == 2
+    assert "at least one application" in capsys.readouterr().err
+    apps_client.set_blocked_applications.assert_not_awaited()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="requires POSIX permissions")
+def test_session_file_created_private_before_dependency_chmod(monkeypatch, tmp_path):
+    session = tmp_path / "config" / "eero" / "session.json"
+    tmp_path.chmod(0o755)
+    modes = []
+
+    def create_session(*, cookie_file, use_keyring):
+        path = Path(cookie_file)
+        path.write_text("{}")
+        modes.append(S_IMODE(path.stat().st_mode))
+        client = FakeClient()
+        client.is_authenticated = False
+        return client
+
+    monkeypatch.setattr(cli, "EeroClient", create_session)
+    previous_umask = os.umask(0o022)
+    try:
+        assert cli.main(["--session-path", str(session), "status"]) == 1
+        assert os.umask(0o022) == 0o022
+    finally:
+        os.umask(previous_umask)
+    assert modes == [0o600]
+    assert S_IMODE(session.parent.stat().st_mode) == 0o700
+    assert S_IMODE(session.parent.parent.stat().st_mode) == 0o700
+    assert S_IMODE(tmp_path.stat().st_mode) == 0o755
+
+
+@pytest.mark.skipif(os.name != "posix", reason="requires POSIX permissions")
+def test_existing_session_tightened_without_changing_parent(monkeypatch, tmp_path):
+    session = tmp_path / "session.json"
+    session.touch()
+    session.chmod(0o664)
+    tmp_path.chmod(0o755)
+
+    def open_session(**kwargs):
+        assert S_IMODE(session.stat().st_mode) == 0o600
+        client = FakeClient()
+        client.is_authenticated = False
+        return client
+
+    monkeypatch.setattr(cli, "EeroClient", open_session)
+    assert cli.main(["--session-path", str(session), "status"]) == 1
+    assert S_IMODE(tmp_path.stat().st_mode) == 0o755
+
+
+@pytest.mark.parametrize("json_mode", [False, True])
+def test_profile_devices_fetched_concurrently_in_profile_order(schedule_client, capsys, json_mode):
+    profiles = [
+        {"id": "first", "name": REMOTE_TEXT, "devices": []},
+        {"url": "/profiles/second", "name": "Second", "devices": []},
+    ]
+    schedule_client.get_profiles.return_value = {"data": profiles}
+    fetched = []
+
+    async def get_devices(*, profile_id, network_id):
+        if profile_id == "first":
+            await asyncio.sleep(0)
+            assert "second" in fetched
+        fetched.append(profile_id)
+        return {"data": [{"hostname": f"device-{profile_id}"}]}
+
+    schedule_client.get_profile_devices = AsyncMock(side_effect=get_devices)
+    assert cli.main(["profiles", "--devices", *(["--json"] if json_mode else [])]) == 0
+    output = capsys.readouterr().out
+    assert fetched == ["second", "first"]
+    assert schedule_client.get_profile_devices.await_count == 2
+    if json_mode:
+        assert json.loads(output) == [
+            {**profile, "devices": [{"hostname": f"device-{profile_id}"}]}
+            for profile, profile_id in zip(profiles, ["first", "second"], strict=True)
+        ]
+    else:
+        assert output.index(DISPLAY_TEXT) < output.index("Second")
+        assert output.index(f"\n{DISPLAY_TEXT}:") < output.index("device-first") < output.index("\nSecond:")
+        assert output.index("\nSecond:") < output.index("device-second")
+
+
+def test_version_exits_without_client(client, capsys):
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["--version"])
+    assert exc.value.code == 0
+    assert capsys.readouterr().out == f"eero {__version__}\n"
+    client.get_networks.assert_not_awaited()
+
+
+def test_invalid_regex_is_handled_in_device_filter():
+    with pytest.raises(SystemExit, match="invalid regex"):
+        cli._filter_devices([], name_regex="[")
