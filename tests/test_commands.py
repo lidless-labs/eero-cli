@@ -260,8 +260,9 @@ def test_confirmation_eof_aborts_without_writing(
     assert cli.main(command) == 2
     assert not write.await_count
     output = capsys.readouterr()
-    assert "aborted" in output.out
+    assert "aborted" in output.err
     assert "stdin" in output.err and "-y/--yes" in output.err
+    assert "Proceed?" not in output.out and "aborted" not in output.out
 
 
 def test_auth_eof_explains_how_to_supply_identifier(client, monkeypatch, capsys, tmp_path):
@@ -416,6 +417,14 @@ def test_version_exits_without_client(client, capsys):
     client.get_networks.assert_not_awaited()
 
 
+def test_version_constructs_no_client(monkeypatch, capsys):
+    monkeypatch.setattr(cli, "_client", Mock(side_effect=AssertionError("no client for --version")))
+    monkeypatch.setattr(cli, "EeroClient", Mock(side_effect=AssertionError("no client for --version")))
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["--version"])
+    assert exc.value.code == 0
+
+
 def test_invalid_regex_is_handled_in_device_filter():
     with pytest.raises(SystemExit, match="invalid regex"):
         cli._filter_devices([], name_regex="[")
@@ -532,3 +541,29 @@ def test_yes_flag_writes_without_reading_stdin(device_client, schedule_client, m
     assert cli.main(command) == 0
     write.assert_awaited()
     prompt.assert_not_called()
+
+
+def test_block_apps_normalizes_remote_entries(apps_client, monkeypatch):
+    apps_client.get_blocked_applications.return_value = {
+        "data": {"blocked_applications": [" YouTube ", "", None, "tiktok"]},
+    }
+    assert cli.main([*APP_COMMAND, "reddit", "--append", "-y"]) == 0
+    apps_client.set_blocked_applications.assert_awaited_once_with(
+        profile_id="profile-1", network_id="net-1", applications=["reddit", "tiktok", "youtube"],
+    )
+
+
+def test_profile_table_not_printed_when_device_fetch_fails(schedule_client, capsys):
+    schedule_client.get_profile_devices = AsyncMock(side_effect=EeroAPIException(500, "boom"))
+    assert cli.main(["profiles", "--devices"]) == 3
+    assert capsys.readouterr().out == ""
+
+
+def test_prompt_goes_to_stderr_not_stdout(schedule_client, monkeypatch, capsys):
+    schedule_client.create_profile = AsyncMock(return_value={"data": {"id": "p9", "name": "Kids"}})
+    monkeypatch.setattr("sys.stdin", __import__("io").StringIO("y\n"))
+    assert cli.main(["profile-create", "Kids"]) == 0
+    captured = capsys.readouterr()
+    assert "Proceed? [y/N] " in captured.err
+    assert "Proceed?" not in captured.out
+    schedule_client.create_profile.assert_awaited_once()

@@ -22,7 +22,7 @@ Both installs require Python 3.12 or later. The [source package](pyproject.toml)
 
 ## Authenticate
 
-Run `eero auth` to enter the phone number or email address for your eero account at the prompt. For a non-interactive first step, pass the identifier as an argument. Eero sends a verification code by SMS or email. Use the received code in place of `CODE` within 30 minutes.
+Run `eero auth` to enter the phone number or email address for your eero account at the prompt. For a non-interactive first step, pass the identifier as an argument. If standard input is closed at the prompt, `eero auth` exits with code `2`. Eero sends a verification code by SMS or email. Use the received code in place of `CODE` within 30 minutes.
 
 ```sh
 eero auth user@example.com

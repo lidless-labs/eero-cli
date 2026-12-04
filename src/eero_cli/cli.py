@@ -59,9 +59,22 @@ class _ConfirmationEOF(Exception):
     """Stdin closed before confirmation."""
 
 
+def _prompt(text: str) -> str:
+    """Read one line, writing the prompt to stderr so piped stdout stays clean.
+
+    Raises EOFError after ending the prompt line when stdin is closed.
+    """
+    print(text, end="", file=sys.stderr, flush=True)
+    try:
+        return input("")
+    except EOFError:
+        print(file=sys.stderr)
+        raise
+
+
 def _confirm(prompt: str = "Proceed? [y/N] ") -> bool:
     try:
-        return input(prompt).strip().lower() in ("y", "yes")
+        return _prompt(prompt).strip().lower() in ("y", "yes")
     except EOFError:
         raise _ConfirmationEOF from None
 
@@ -615,8 +628,7 @@ async def _list_profiles(args: argparse.Namespace) -> int:
         profiles = _extract_data_list(resp, "profiles")
         if args.search:
             profiles = [p for p in profiles if _matches_terms(_profile_search_text(p), args.search)]
-        if not args.json:
-            _print_profile_table(profiles)
+        profile_devices: list[list[dict[str, Any]]] = []
         if args.devices:
             profile_ids = [str(p.get("id") or _profile_id_from_url(p.get("url", ""))) for p in profiles]
             unique_ids = list(dict.fromkeys(pid for pid in profile_ids if pid))
@@ -632,17 +644,19 @@ async def _list_profiles(args: argparse.Namespace) -> int:
                 pid: _extract_data_list(detail, "devices") for pid, detail in zip(unique_ids, results, strict=True)
             }
             profile_devices = [devices_by_id.get(pid, []) for pid in profile_ids]
-            if args.json:
+        # All fetches succeed before anything is printed, so a failure leaves no partial table.
+        if args.json:
+            if args.devices:
                 profiles = [
                     {**profile, "devices": devices}
                     for profile, devices in zip(profiles, profile_devices, strict=True)
                 ]
-            else:
-                for profile, devices in zip(profiles, profile_devices, strict=True):
-                    print(f"\n{_safe(_profile_label(profile))}:")
-                    _print_device_table(devices)
-        if args.json:
             _dump_json(profiles)
+            return 0
+        _print_profile_table(profiles)
+        for profile, devices in zip(profiles, profile_devices, strict=False):
+            print(f"\n{_safe(_profile_label(profile))}:")
+            _print_device_table(devices)
     return 0
 
 
@@ -864,7 +878,11 @@ async def _block_profile_apps(args: argparse.Namespace) -> int:
                 file=sys.stderr,
             )
             return 3
-        current_apps = {str(app).lower() for app in current} if isinstance(current, list) else set()
+        current_apps = (
+            {str(app).strip().lower() for app in current if app is not None and str(app).strip()}
+            if isinstance(current, list)
+            else set()
+        )
         final = sorted(current_apps.union(apps)) if args.append else apps
         added = set(final) - current_apps
         removed = current_apps - set(final)
@@ -892,7 +910,7 @@ async def _auth(args: argparse.Namespace) -> int:
     identifier = args.identifier
     if not identifier and not args.code:
         try:
-            identifier = input("eero login (phone or email): ").strip()
+            identifier = _prompt("eero login (phone or email): ").strip()
         except EOFError:
             print("stdin reached EOF. Run `eero auth <identifier>` with a phone number or email.", file=sys.stderr)
             return 2
@@ -1094,7 +1112,7 @@ def main(argv: list[str] | None = None) -> int:
         return asyncio.run(args.func(args))
     except _ConfirmationEOF:
         print("stdin reached EOF. Use -y/--yes to confirm without interactive input.", file=sys.stderr)
-        print("aborted")
+        print("aborted", file=sys.stderr)
         return 2
     except KeyboardInterrupt:
         print("\naborted", file=sys.stderr)
