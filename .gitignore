@@ -8,6 +8,12 @@ dist/
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
+.coverage
+htmlcov/
 
-# Local-only Claude Code state
+# Local state
 .claude/
+.brigade/
+.codex/
+.env
+error.log
