@@ -68,6 +68,17 @@ On accounts with multiple networks, put `--network-id ID` before the subcommand 
 
 `block` and experimental `delete` send their requests without a confirmation prompt. The other write commands preview the change and prompt for confirmation. For those commands, `-y` or `--yes` skips the prompt. If standard input reaches EOF at the prompt, the command aborts with exit code `2`. An explicit `n` aborts with exit code `0`. `profile-schedule` reads and previews existing blocks before replacing them, even with `--yes`. If it cannot read the current schedule, it stops before writing.
 
+### Exit codes
+
+| Code | Meaning |
+| --- | --- |
+| `0` | Success, nothing to change, or the prompt was answered `n`. |
+| `1` | Signed out, authentication failed, no single device or profile matched, or a regex, time, day, or network choice was rejected. |
+| `2` | Missing or unknown arguments, standard input reached EOF at a prompt, an empty app list, or `delete` on an online device without `--force`. Nothing was written. |
+| `3` | eero refused the request or returned an error. `profile-block-apps --append` also exits `3` when it cannot read the current list. |
+| `4` | A bulk command had failures, or a local network or file error occurred. |
+| `130` | Interrupted with Ctrl-C. |
+
 ## Development
 
 In a Python 3.12 virtual environment, run the same commands as [CI](.github/workflows/ci.yml).

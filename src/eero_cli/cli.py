@@ -14,6 +14,7 @@ import json
 import os
 import re
 import sys
+import unicodedata
 from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -33,8 +34,25 @@ DEFAULT_SESSION_PATH = Path.home() / ".config" / "eero" / "session.json"
 
 
 def _safe(value: Any) -> str:
-    """Render remote values without terminal control characters."""
-    return re.sub(r"[\x00-\x1f\x7f-\x9f]", lambda match: f"\\x{ord(match[0]):02x}", str(value))
+    """Render remote values without terminal control or invisible formatting characters.
+
+    Escapes C0/C1 controls (Cc) plus format and separator characters (Cf, Zl, Zp),
+    which covers bidi overrides such as U+202E that can visually reorder a line.
+    """
+    return "".join(
+        _escape_char(ch) if unicodedata.category(ch) in _UNSAFE_CATEGORIES else ch
+        for ch in str(value)
+    )
+
+
+_UNSAFE_CATEGORIES = frozenset({"Cc", "Cf", "Zl", "Zp"})
+
+
+def _escape_char(ch: str) -> str:
+    code = ord(ch)
+    if code <= 0xFF:
+        return f"\\x{code:02x}"
+    return f"\\u{code:04x}" if code <= 0xFFFF else f"\\U{code:08x}"
 
 
 class _ConfirmationEOF(Exception):
@@ -58,7 +76,8 @@ def _compile_pattern(pattern: str) -> re.Pattern[str]:
 def _ensure_session_dir(path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     with contextlib.suppress(OSError, NotImplementedError):
-        mode = path.stat().st_mode
+        # lstat, not stat: never follow a symlink and change some other file's mode.
+        mode = path.lstat().st_mode
         if S_ISREG(mode) and mode & 0o077:
             path.chmod(0o600)
 
@@ -600,10 +619,19 @@ async def _list_profiles(args: argparse.Namespace) -> int:
             _print_profile_table(profiles)
         if args.devices:
             profile_ids = [str(p.get("id") or _profile_id_from_url(p.get("url", ""))) for p in profiles]
-            details = await asyncio.gather(*(
-                client.get_profile_devices(profile_id=pid, network_id=nid) for pid in profile_ids
-            ))
-            profile_devices = [_extract_data_list(detail, "devices") for detail in details]
+            unique_ids = list(dict.fromkeys(pid for pid in profile_ids if pid))
+            results = await asyncio.gather(
+                *(client.get_profile_devices(profile_id=pid, network_id=nid) for pid in unique_ids),
+                return_exceptions=True,
+            )
+            # Wait for every fetch before raising so no request outlives the client session.
+            for result in results:
+                if isinstance(result, BaseException):
+                    raise result
+            devices_by_id = {
+                pid: _extract_data_list(detail, "devices") for pid, detail in zip(unique_ids, results, strict=True)
+            }
+            profile_devices = [devices_by_id.get(pid, []) for pid in profile_ids]
             if args.json:
                 profiles = [
                     {**profile, "devices": devices}
@@ -810,7 +838,7 @@ async def _clear_profile_schedule(args: argparse.Namespace) -> int:
 
 
 async def _block_profile_apps(args: argparse.Namespace) -> int:
-    apps = [a.strip().lower() for a in args.applications if a.strip()]
+    apps = list(dict.fromkeys(a.strip().lower() for a in args.applications if a.strip()))
     if not apps:
         print("Specify at least one application to block.", file=sys.stderr)
         return 2
@@ -829,6 +857,13 @@ async def _block_profile_apps(args: argparse.Namespace) -> int:
             current = data.get("blocked_applications")
             if not current and isinstance(premium_dns, dict):
                 current = premium_dns.get("blocked_applications")
+        if current is not None and not isinstance(current, list) and args.append:
+            print(
+                "cannot read the current blocked app list (unexpected response shape); "
+                "refusing --append because it would replace existing blocks",
+                file=sys.stderr,
+            )
+            return 3
         current_apps = {str(app).lower() for app in current} if isinstance(current, list) else set()
         final = sorted(current_apps.union(apps)) if args.append else apps
         added = set(final) - current_apps

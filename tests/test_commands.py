@@ -419,3 +419,116 @@ def test_version_exits_without_client(client, capsys):
 def test_invalid_regex_is_handled_in_device_filter():
     with pytest.raises(SystemExit, match="invalid regex"):
         cli._filter_devices([], name_regex="[")
+
+
+@pytest.mark.parametrize(("raw", "shown"), [
+    ("iPhone\u202eevil", "iPhone\\u202eevil"),
+    ("a\u2066b\u2069c", "a\\u2066b\\u2069c"),
+    ("zero\u200bwidth\ufeff", "zero\\u200bwidth\\ufeff"),
+    ("line\u2028sep\u2029", "line\\u2028sep\\u2029"),
+    ("tag\U000e0041", "tag\\U000e0041"),
+    ("caf\xe9 \u5bb6", "caf\xe9 \u5bb6"),
+])
+def test_safe_escapes_bidi_and_invisible_format_characters(raw, shown):
+    assert cli._safe(raw) == shown
+
+
+def test_ambiguous_match_table_escapes_remote_text(device_client, capsys):
+    device_client.get_devices.return_value = {"data": [
+        {"url": "/devices/a", "hostname": f"lamp {REMOTE_TEXT}", "mac": "aa"},
+        {"url": "/devices/b", "hostname": "lamp\u202eevil", "mac": "bb"},
+    ]}
+    assert cli.main(["block", "lamp"]) == 1
+    device_client.block_device.assert_not_awaited()
+    captured = capsys.readouterr()
+    shown = captured.out + captured.err
+    assert DISPLAY_TEXT in shown and "lamp\\u202eevil" in shown
+    assert "\x1b" not in shown and "\u202e" not in shown
+
+
+def test_cli_invalid_filter_regex_exits_cleanly(device_client, capsys):
+    with pytest.raises(SystemExit, match="invalid regex"):
+        cli.main(["devices", "--filter", "["])
+
+
+@pytest.mark.skipif(os.name != "posix", reason="requires POSIX permissions")
+def test_session_tightening_does_not_follow_symlinks(monkeypatch, tmp_path):
+    target = tmp_path / "dotfile.txt"
+    target.write_text("unrelated")
+    target.chmod(0o644)
+    session = tmp_path / "session.json"
+    session.symlink_to(target)
+
+    def open_session(**kwargs):
+        client = FakeClient()
+        client.is_authenticated = False
+        return client
+
+    monkeypatch.setattr(cli, "EeroClient", open_session)
+    assert cli.main(["--session-path", str(session), "status"]) == 1
+    assert S_IMODE(target.stat().st_mode) == 0o644
+
+
+def test_profile_device_fetch_failure_waits_for_siblings(schedule_client, capsys):
+    schedule_client.get_profiles.return_value = {"data": [
+        {"id": "slow", "name": "Slow"}, {"id": "bad", "name": "Bad"},
+    ]}
+    finished = []
+
+    async def get_devices(*, profile_id, network_id):
+        if profile_id == "bad":
+            raise EeroAPIException(500, "boom")
+        await asyncio.sleep(0.01)
+        finished.append(profile_id)
+        return {"data": []}
+
+    schedule_client.get_profile_devices = AsyncMock(side_effect=get_devices)
+    assert cli.main(["profiles", "--devices"]) == 3
+    assert finished == ["slow"]
+    assert "boom" in capsys.readouterr().err
+
+
+def test_profile_devices_skip_missing_ids_and_dedupe(schedule_client, capsys):
+    schedule_client.get_profiles.return_value = {"data": [
+        {"name": "No id one"}, {"name": "No id two"}, {"id": "p1", "name": "One"}, {"id": "p1", "name": "Again"},
+    ]}
+    schedule_client.get_profile_devices = AsyncMock(return_value={"data": [{"hostname": "dev"}]})
+    assert cli.main(["profiles", "--devices", "--json"]) == 0
+    schedule_client.get_profile_devices.assert_awaited_once_with(profile_id="p1", network_id="net-1")
+    result = json.loads(capsys.readouterr().out)
+    assert [len(p["devices"]) for p in result] == [0, 0, 1, 1]
+
+
+def test_block_apps_append_refuses_unreadable_current_list(apps_client, capsys):
+    apps_client.get_blocked_applications.return_value = {"data": {"blocked_applications": "youtube,tiktok"}}
+    assert cli.main([*APP_COMMAND, "reddit", "--append", "-y"]) == 3
+    assert "refusing --append" in capsys.readouterr().err
+    apps_client.set_blocked_applications.assert_not_awaited()
+
+
+def test_block_apps_dedupes_requested_apps(apps_client):
+    apps_client.get_blocked_applications.return_value = {"data": {"blocked_applications": []}}
+    assert cli.main([*APP_COMMAND, "YouTube", "youtube", " tiktok ", "-y"]) == 0
+    apps_client.set_blocked_applications.assert_awaited_once_with(
+        profile_id="profile-1", network_id="net-1", applications=["youtube", "tiktok"],
+    )
+
+
+@pytest.mark.parametrize(("command", "method"), [
+    (["rename", "device-1", "new name", "-y"], "set_device_nickname"),
+    (["block-cleanup", "remote", "-y"], "block_device"),
+    (["profile-create", "New Profile", "-y"], "create_profile"),
+    (["profile-assign", "Test Profile", "device-1", "-y"], "set_profile_devices"),
+    (["profile-schedule-clear", "Test Profile", "-y"], "clear_profile_schedule"),
+    (["profile-block-apps", "Test Profile", "youtube", "-y"], "set_blocked_applications"),
+])
+def test_yes_flag_writes_without_reading_stdin(device_client, schedule_client, monkeypatch, command, method):
+    device_client.get_profile_devices = AsyncMock(return_value={"data": {"devices": []}})
+    device_client.get_blocked_applications = AsyncMock(return_value={"data": {}})
+    write = AsyncMock(return_value={"data": {}})
+    setattr(schedule_client, method, write)
+    prompt = Mock(side_effect=AssertionError("input() must not be called with --yes"))
+    monkeypatch.setattr("builtins.input", prompt)
+    assert cli.main(command) == 0
+    write.assert_awaited()
+    prompt.assert_not_called()
