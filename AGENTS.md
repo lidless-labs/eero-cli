@@ -9,12 +9,18 @@ python3 -m venv .venv
 .venv/bin/python -m pip install -e ".[dev]"
 .venv/bin/ruff check .
 .venv/bin/mypy
-.venv/bin/pytest
+.venv/bin/pytest --cov=eero_cli --cov-report=term-missing --cov-fail-under=48
 ```
 
+These are the same checks CI runs on Python 3.12 and 3.13. The `hooks/pre-push`
+hook runs content-guard on tracked files when it is installed.
+
 Every command that changes network settings must resolve the network with
-`destructive=True`, preview the change, and ask for confirmation. The `-y`
-flag skips confirmation and still shows the preview.
+`destructive=True`. New write commands must also preview the change and ask
+for confirmation, with `-y`/`--yes` to skip the prompt while still showing the
+preview. Two existing commands are documented exceptions that send without a
+prompt: single-device `block` and experimental `delete`. Do not change that
+behavior without updating the README Safety section.
 
 The `eero-api<6` pin is deliberate. Private client attributes are used only
 in `_forget_device` and the auth workaround. Cut releases only on request.

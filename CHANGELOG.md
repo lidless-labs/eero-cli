@@ -4,7 +4,8 @@ This project follows the [Keep a Changelog format](https://keepachangelog.com/en
 
 ## [Unreleased]
 
-Version 0.2.0 is prepared and awaits a tag and publication.
+Version 0.2.0 is prepared and awaits a tag and publication. `master` has no
+publishing workflow yet, so tagging alone does not publish to PyPI.
 
 ### Added
 
@@ -13,10 +14,13 @@ Version 0.2.0 is prepared and awaits a tag and publication.
 - Added plain-text device search and the `rename` command.
 - Added commands to list and create profiles, assign or remove devices, set or
   clear bedtime schedules, and manage blocked apps.
+- Added Python 3.13 to CI and the package classifiers.
 
 ### Changed
 
 - Pinned `eero-api` below 6 to keep installs on the supported client interfaces.
+- `eero_cli.__version__` now reads the installed package version instead of a
+  hardcoded string.
 
 ### Fixed
 
@@ -26,6 +30,9 @@ Version 0.2.0 is prepared and awaits a tag and publication.
   previews existing blocks even with `--yes` and stops if the read fails.
 
 ## [0.1.1] - 2026-07-06
+
+Cut from the `release/eero-cli-readiness-2026-07-06` branch, which was not
+merged into `master`. The changes below are not on `master`.
 
 ### Added
 
