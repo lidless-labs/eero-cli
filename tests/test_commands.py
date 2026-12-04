@@ -284,7 +284,7 @@ def apps_client(schedule_client):
     return schedule_client
 
 
-@pytest.mark.parametrize("premium_dns", [None, ["unexpected"], {"blocked_applications": ["tiktok"]}])
+@pytest.mark.parametrize("premium_dns", [None, {"blocked_applications": ["tiktok"]}])
 def test_block_apps_handles_premium_dns_payload(apps_client, premium_dns):
     apps_client.get_blocked_applications.return_value = {"data": {"premium_dns": premium_dns}}
     assert cli.main([*APP_COMMAND, "youtube", "--append", "-y"]) == 0
@@ -292,6 +292,13 @@ def test_block_apps_handles_premium_dns_payload(apps_client, premium_dns):
         profile_id="profile-1", network_id="net-1",
         applications=["tiktok", "youtube"] if isinstance(premium_dns, dict) else ["youtube"],
     )
+
+
+def test_block_apps_append_refuses_malformed_premium_dns(apps_client, capsys):
+    apps_client.get_blocked_applications.return_value = {"data": {"premium_dns": ["unexpected"]}}
+    assert cli.main([*APP_COMMAND, "youtube", "--append", "-y"]) == 3
+    assert "refusing --append" in capsys.readouterr().err
+    apps_client.set_blocked_applications.assert_not_awaited()
 
 
 def test_block_apps_previews_sorted_changes_before_prompt(apps_client, monkeypatch, capsys):
@@ -567,3 +574,56 @@ def test_prompt_goes_to_stderr_not_stdout(schedule_client, monkeypatch, capsys):
     assert "Proceed? [y/N] " in captured.err
     assert "Proceed?" not in captured.out
     schedule_client.create_profile.assert_awaited_once()
+
+
+@pytest.mark.parametrize("payload", [
+    {"data": {}},
+    {"data": {"security": {"blocked_applications": ["tiktok"]}}},
+    {"data": []},
+    {},
+])
+def test_block_apps_append_refuses_when_field_missing(apps_client, capsys, payload):
+    apps_client.get_blocked_applications.return_value = payload
+    assert cli.main([*APP_COMMAND, "youtube", "--append", "-y"]) == 3
+    assert "refusing --append" in capsys.readouterr().err
+    apps_client.set_blocked_applications.assert_not_awaited()
+
+
+def test_block_apps_replace_still_works_when_field_missing(apps_client):
+    apps_client.get_blocked_applications.return_value = {"data": {}}
+    assert cli.main([*APP_COMMAND, "youtube", "-y"]) == 0
+    apps_client.set_blocked_applications.assert_awaited_once_with(
+        profile_id="profile-1", network_id="net-1", applications=["youtube"],
+    )
+
+
+def test_cleanup_yes_flag_writes_without_reading_stdin(device_client, monkeypatch):
+    forget = AsyncMock(return_value={})
+    monkeypatch.setattr(cli, "_forget_device", forget)
+    monkeypatch.setattr("builtins.input", Mock(side_effect=AssertionError("input() must not be called with --yes")))
+    assert cli.main(["cleanup", "remote", "-y"]) == 0
+    forget.assert_awaited_once()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="requires POSIX permissions")
+def test_auth_tightens_session_but_not_symlink_target(client, monkeypatch, tmp_path, capsys):
+    target = tmp_path / "dotfile.txt"
+    target.write_text("{}")
+    target.chmod(0o644)
+    session = tmp_path / "session.json"
+    session.symlink_to(target)
+    client.verify = AsyncMock(return_value=True)
+    monkeypatch.setattr(cli, "EeroClient", Mock(return_value=client))
+    assert cli.main(["--session-path", str(session), "auth", "--code", "123456"]) == 0
+    assert S_IMODE(target.stat().st_mode) == 0o644
+
+
+@pytest.mark.skipif(os.name != "posix", reason="requires POSIX permissions")
+def test_auth_tightens_existing_regular_session(client, monkeypatch, tmp_path, capsys):
+    session = tmp_path / "session.json"
+    session.write_text("{}")
+    session.chmod(0o644)
+    client.verify = AsyncMock(side_effect=lambda code: session.chmod(0o644) or True)
+    monkeypatch.setattr(cli, "EeroClient", Mock(return_value=client))
+    assert cli.main(["--session-path", str(session), "auth", "--code", "123456"]) == 0
+    assert S_IMODE(session.stat().st_mode) == 0o600
