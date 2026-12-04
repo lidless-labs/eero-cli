@@ -1,5 +1,24 @@
 # AGENTS.md
 
+## Working in this repo
+
+The CLI lives in `src/eero_cli/cli.py`. Tests live in `tests/` and must never contact eero.
+
+```sh
+python3 -m venv .venv
+.venv/bin/python -m pip install -e ".[dev]"
+.venv/bin/ruff check .
+.venv/bin/mypy
+.venv/bin/pytest
+```
+
+Every command that changes network settings must resolve the network with
+`destructive=True`, preview the change, and ask for confirmation. The `-y`
+flag skips confirmation and still shows the preview.
+
+The `eero-api<6` pin is deliberate. Private client attributes are used only
+in `_forget_device` and the auth workaround. Cut releases only on request.
+
 ## GitHub agent attribution
 
 Every issue body, pull request body, and GitHub comment an agent writes or edits on Solomon's behalf in this repository ends with this block. Keep the human author identity. Use the actual model, harness, and client. Credit only work performed, include the provider if a model name is ambiguous, and list each review pass. Report the exact checks and observed results above the block. Credit verification to the model that ran the checks.

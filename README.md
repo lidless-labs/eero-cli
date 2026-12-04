@@ -20,6 +20,8 @@ pipx install 'git+https://github.com/lidless-labs/eero-cli.git@master'
 
 Both installs require Python 3.12 or later. The [source package](pyproject.toml) uses `eero-api>=4.1.0,<6`.
 
+See the [changelog](CHANGELOG.md) for release history and the [security policy](SECURITY.md) for private reporting.
+
 ## Authenticate
 
 Run `eero auth` to enter the phone number or email address for your eero account at the prompt. For a non-interactive first step, pass the identifier as an argument. If standard input is closed at the prompt, `eero auth` exits with code `2`. Eero sends a verification code by SMS or email. Use the received code in place of `CODE` within 30 minutes.
@@ -81,13 +83,13 @@ On accounts with multiple networks, put `--network-id ID` before the subcommand 
 
 ## Development
 
-In a Python 3.12 virtual environment, run the same commands as [CI](.github/workflows/ci.yml).
+In a Python 3.12 or 3.13 virtual environment, run the same lint, type, and test commands as [CI](.github/workflows/ci.yml).
 
 ```sh
 python -m pip install -e ".[dev]"
 ruff check .
 mypy
-pytest
+pytest --cov=eero_cli --cov-report=term-missing --cov-fail-under=48
 ```
 
 The [tests](tests) cover parsing, filtering, formatting, and command behavior without contacting eero. The repository includes a [pre-push hook](hooks/pre-push) that checks tracked files with content-guard when installed. The project is licensed under the [MIT License](LICENSE).
