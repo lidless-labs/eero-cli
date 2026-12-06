@@ -81,6 +81,36 @@ On accounts with multiple networks, put `--network-id ID` before the subcommand 
 | `4` | A bulk command had failures, or a local network or file error occurred. |
 | `130` | Interrupted with Ctrl-C. |
 
+## Why not the eero mobile app or Home Assistant eero integrations?
+
+| Approach | Non-interactive scripting & cron | Regex / MAC filtering & bulk block | Minimal footprint |
+| --- | --- | --- | --- |
+| **eero-cli** | Yes (headless SMS auth token flow + shell output) | Yes (filter devices by regex/MAC and bulk block) | Tiny standalone Python CLI |
+| eero mobile app | Phone UI only | One tap per device | Mobile only |
+| Home Assistant integrations | Requires full Home Assistant instance | Entity-by-entity automations | Full smart-home server |
+
+Use the eero mobile app for initial mesh setup and topology changes. Use `eero-cli` when you want to script device audits, search clients by hostname regex or MAC address, or bulk-block devices straight from Linux or macOS shells.
+
+## FAQ
+
+**Can `eero-cli` permanently delete offline devices from eero?**
+No. The upstream eero API does not expose a working device-deletion endpoint, and `eero-cli` documents that API limitation explicitly rather than failing silently.
+
+**Does `eero-cli` work in headless or non-interactive environments?**
+Yes. Complete the initial SMS verification flow once and reuse the stored session token in scripts or cron jobs.
+
+**What Python version is required?**
+Python 3.10 or newer.
+
+## Part of Lidless Labs
+
+`eero-cli` is maintained by [Lidless Labs](https://lidless.dev) ([GitHub](https://github.com/lidless-labs)). Related home-network and homelab tools:
+
+- [adguardctrl](https://github.com/lidless-labs/adguardctrl) - AdGuard Home DNS filtering CLI and MCP server with confirm-gated writes
+- [cutsheet](https://github.com/lidless-labs/cutsheet) - self-hosted network config diff and risk analysis
+- [watchtower](https://github.com/lidless-labs/watchtower) - self-hosted NOC dashboard for LibreNMS and Proxmox VE
+- [proxmox-mcp](https://github.com/lidless-labs/proxmox-mcp) - Proxmox VE MCP server and CLI with gated writes
+
 ## Development
 
 In a Python 3.12 or 3.13 virtual environment, run the same lint, type, and test commands as [CI](.github/workflows/ci.yml).
